@@ -1,0 +1,112 @@
+name: Stale PR & Branch Cleanup
+
+on:
+  schedule:
+    # Every Friday at 09:00 UTC — dry-run only
+    - cron: '0 9 * * 5'
+  workflow_dispatch:
+    inputs:
+      stale_days:
+        description: 'Days of inactivity for open PRs'
+        required: false
+        default: '90'
+        type: string
+      orphan_days:
+        description: 'Days since last commit for orphan branches'
+        required: false
+        default: '180'
+        type: string
+      protected_regex:
+        description: 'Regex for protected branches'
+        required: false
+        default: '^(main|master|develop|release/.*|hotfix/.*|production|staging)$'
+        type: string
+      repository:
+        description: 'Target repository (OWNER/REPO). Defaults to current repo.'
+        required: false
+        default: ''
+        type: string
+      mode:
+        description: 'Execution mode'
+        required: true
+        default: 'dry-run'
+        type: choice
+        options:
+          - dry-run
+          - delete
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  dry-run:
+    name: Report — classify branches & PRs
+    runs-on: ubuntu-latest
+    outputs:
+      has_actionable: ${{ steps.report.outputs.has_actionable }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate classification report
+        id: report
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          chmod +x script/cleanup-stale/cleanup-stale.sh
+
+          STALE_DAYS="${{ inputs.stale_days || '90' }}"
+          ORPHAN_DAYS="${{ inputs.orphan_days || '180' }}"
+          PROTECTED="${{ inputs.protected_regex || '^(main|master|develop|release/.*|hotfix/.*|production|staging)$' }}"
+
+          REPO_FLAG=""
+          if [ -n "${{ inputs.repository }}" ]; then
+            REPO_FLAG="--repository ${{ inputs.repository }}"
+          fi
+
+          OUTPUT=$(./script/cleanup-stale/cleanup-stale.sh \
+            --stale-days "$STALE_DAYS" \
+            --orphan-days "$ORPHAN_DAYS" \
+            --protected "$PROTECTED" \
+            $REPO_FLAG)
+
+          echo "$OUTPUT"
+          echo "$OUTPUT" >> "$GITHUB_STEP_SUMMARY"
+
+          if echo "$OUTPUT" | grep -q "Total actionable items:          0"; then
+            echo "has_actionable=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_actionable=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  cleanup:
+    name: Execute cleanup
+    needs: dry-run
+    if: >-
+      needs.dry-run.outputs.has_actionable == 'true' &&
+      github.event_name == 'workflow_dispatch' &&
+      inputs.mode == 'delete'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Execute cleanup per bucket
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          chmod +x script/cleanup-stale/cleanup-stale.sh
+
+          STALE_DAYS="${{ inputs.stale_days || '90' }}"
+          ORPHAN_DAYS="${{ inputs.orphan_days || '180' }}"
+          PROTECTED="${{ inputs.protected_regex || '^(main|master|develop|release/.*|hotfix/.*|production|staging)$' }}"
+
+          REPO_FLAG=""
+          if [ -n "${{ inputs.repository }}" ]; then
+            REPO_FLAG="--repository ${{ inputs.repository }}"
+          fi
+
+          ./script/cleanup-stale/cleanup-stale.sh \
+            --stale-days "$STALE_DAYS" \
+            --orphan-days "$ORPHAN_DAYS" \
+            --protected "$PROTECTED" \
+            --delete $REPO_FLAG | tee -a "$GITHUB_STEP_SUMMARY"
